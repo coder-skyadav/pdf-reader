@@ -1,10 +1,9 @@
-----------------------------------------------------
-FILE: public/app.js
-----------------------------------------------------
-/* SKY Book Reader Frontend
-   - PDF.js rendering in a scrollable container
-   - SpeechSynthesis read with reliable highlight using boundary events (word highlight)
-   - Auto-scroll reading panel + PDF page container
+/* public/app.js — FIXED (no regex lookbehind)
+   SKY Book Reader Frontend
+   - Library: folders + upload + open
+   - PDF.js render in scroll container
+   - SpeechSynthesis: voice/rate/pitch/volume
+   - Highlight (sentence) + auto-scroll
 */
 
 const loginView = document.getElementById("loginView");
@@ -53,6 +52,7 @@ const pageNumberEl = document.getElementById("pageNumber");
 const pageCountEl = document.getElementById("pageCount");
 const fitWidthBtn = document.getElementById("fitWidth");
 
+// PDF state
 let pdfDoc = null;
 let currentPage = 1;
 let totalPages = 0;
@@ -60,89 +60,76 @@ let currentFolder = "";
 let currentFile = "";
 let scaleModeFitWidth = true;
 
-// ---- Speech state ----
+// Speech state
 let stopped = true;
 let utter = null;
-let sentences = [];        // array of sentence strings
-let sentenceSpans = [];    // DOM spans in reading panel
+let sentences = [];
+let sentenceSpans = [];
 let curSentenceIndex = 0;
 
-function qs(s){return document.querySelector(s)}
-
-function setStatus(msg){
+// ---- helpers ----
+function setStatus(msg) {
   statusEl.textContent = msg || "";
 }
 
-function escapeHtml(s){
-  return (s||"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+function escapeHtml(s) {
+  return (s || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
 }
 
-function splitSentences(text){
-  text = (text || "").replace(/\s+/g," ").trim();
+// ✅ Safe sentence split: NO lookbehind
+function splitSentences(text) {
+  text = (text || "").replace(/\s+/g, " ").trim();
   if (!text) return [];
-  // simple sentence split
-  const parts = text.split(/(?<=[\.\!\?])\s+/);
-  // fallback if lookbehind not supported
-  if (!parts || parts.length === 1){
-    return text.split(/[\.\!\?]\s+/).map(s => s.trim()).filter(s => s.length > 8);
+
+  // split on . ! ? followed by space(s)
+  const raw = text.split(/[.!?]\s+/g);
+  const out = [];
+  for (let s of raw) {
+    s = (s || "").trim();
+    if (s.length >= 8) out.push(s);
   }
-  return parts.map(s => s.trim()).filter(s => s.length > 8);
+  return out;
 }
 
-function renderReadingPanel(text){
+function renderReadingPanel(text) {
   sentences = splitSentences(text);
-  if (!sentences.length){
-    readingText.innerHTML = `<span style="color:rgba(255,255,255,0.70)">No text detected for highlighting. If scanned PDF, you need OCR (Gemini can be added next).</span>`;
+  if (!sentences.length) {
+    readingText.innerHTML =
+      `<span style="color:rgba(255,255,255,0.70)">No selectable text found. If the PDF is scanned, we must add OCR (Gemini) next.</span>`;
     sentenceSpans = [];
     return;
   }
-  readingText.innerHTML = sentences.map((s,i)=>`<span class="sent" data-i="${i}">${escapeHtml(s)} </span>`).join("");
+
+  readingText.innerHTML = sentences
+    .map((s, i) => `<span class="sent" data-i="${i}">${escapeHtml(s)} </span>`)
+    .join("");
+
   sentenceSpans = Array.from(readingText.querySelectorAll(".sent"));
 }
 
-function setActiveSentence(i){
-  sentenceSpans.forEach(sp => sp.classList.remove("active"));
+function setActiveSentence(i) {
+  sentenceSpans.forEach((sp) => sp.classList.remove("active"));
   const t = readingText.querySelector(`.sent[data-i="${i}"]`);
-  if (t){
+  if (t) {
     t.classList.add("active");
-    // ensure visible in panel
-    t.scrollIntoView({behavior:"smooth", block:"center"});
+    t.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 }
 
-function populateVoices(){
-  const voices = window.speechSynthesis.getVoices() || [];
-  voiceSelect.innerHTML = "";
-  voices.forEach((v,i)=>{
-    const opt = document.createElement("option");
-    opt.value = String(i);
-    opt.textContent = `${v.name} (${v.lang})`;
-    voiceSelect.appendChild(opt);
-  });
-}
-window.speechSynthesis.onvoiceschanged = populateVoices;
-populateVoices();
-
-function getSelectedVoice(){
-  const voices = window.speechSynthesis.getVoices() || [];
-  const idx = parseInt(voiceSelect.value || "0", 10);
-  return voices[idx] || null;
-}
-
-rateEl.addEventListener("input", () => rateVal.textContent = `${rateEl.value}x`);
-pitchEl.addEventListener("input", () => pitchVal.textContent = `${pitchEl.value}`);
-volumeEl.addEventListener("input", () => volVal.textContent = Number(volumeEl.value).toFixed(2));
-
-async function api(url, opts){
+// ---- API ----
+async function api(url, opts) {
   const res = await fetch(url, opts);
-  const data = await res.json().catch(()=> ({}));
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
 }
 
-async function checkAuth(){
+async function checkAuth() {
   const me = await api("/api/me");
-  if (me.ok){
+  if (me.ok) {
     loginView.classList.add("hidden");
     appView.classList.remove("hidden");
     await loadFolders();
@@ -152,99 +139,115 @@ async function checkAuth(){
   }
 }
 
-loginBtn.addEventListener("click", async ()=>{
+// ---- Login ----
+loginBtn.addEventListener("click", async () => {
   loginMsg.textContent = "";
-  try{
+  try {
     await api("/api/login", {
-      method:"POST",
-      headers:{ "Content-Type":"application/json" },
-      body: JSON.stringify({ username: userEl.value, password: passEl.value })
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: userEl.value, password: passEl.value }),
     });
     await checkAuth();
-  }catch(e){
+  } catch (e) {
     loginMsg.textContent = e.message;
   }
 });
 
-logoutBtn.addEventListener("click", async ()=>{
-  try{ await api("/api/logout", { method:"POST" }); }catch{}
+logoutBtn.addEventListener("click", async () => {
+  try {
+    await api("/api/logout", { method: "POST" });
+  } catch {}
   location.reload();
 });
 
+// ---- Library ----
 refreshFolders.addEventListener("click", loadFolders);
 refreshPdfs.addEventListener("click", loadPdfs);
 
-createFolder.addEventListener("click", async ()=>{
+createFolder.addEventListener("click", async () => {
   const name = (newFolder.value || "").trim();
   if (!name) return;
-  try{
+  try {
     await api("/api/folders", {
-      method:"POST",
-      headers:{ "Content-Type":"application/json" },
-      body: JSON.stringify({ name })
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
     });
     newFolder.value = "";
     await loadFolders();
-  }catch(e){
+  } catch (e) {
     alert(e.message);
   }
 });
 
-folderSelect.addEventListener("change", async ()=>{
+folderSelect.addEventListener("change", async () => {
   currentFolder = folderSelect.value;
   await loadPdfs();
 });
 
-uploadBtn.addEventListener("click", async ()=>{
+uploadBtn.addEventListener("click", async () => {
   uploadMsg.textContent = "";
-  if (!pdfFile.files?.[0]) return (uploadMsg.textContent = "Choose a PDF first.");
-  if (!folderSelect.value) return (uploadMsg.textContent = "Select a folder first.");
+  if (!pdfFile.files || !pdfFile.files[0]) {
+    uploadMsg.textContent = "Choose a PDF first.";
+    return;
+  }
+  if (!folderSelect.value) {
+    uploadMsg.textContent = "Select a folder first.";
+    return;
+  }
 
-  try{
+  try {
     const fd = new FormData();
     fd.append("folder", folderSelect.value);
     fd.append("file", pdfFile.files[0]);
+    await api("/api/upload", { method: "POST", body: fd });
 
-    await api("/api/upload", { method:"POST", body: fd });
     uploadMsg.textContent = "Uploaded!";
     pdfFile.value = "";
     await loadPdfs();
-  }catch(e){
+  } catch (e) {
     uploadMsg.textContent = e.message;
   }
 });
 
-openBtn.addEventListener("click", async ()=>{
+openBtn.addEventListener("click", async () => {
   const folder = folderSelect.value;
   const file = pdfSelect.value;
-  if (!folder || !file) return;
+  if (!folder || !file || file === "(none)") return;
+
   currentFolder = folder;
   currentFile = file;
   currentPage = 1;
+
   await openPdf(folder, file);
 });
 
-async function loadFolders(){
+async function loadFolders() {
   const { folders } = await api("/api/folders");
   folderSelect.innerHTML = "";
   const list = folders.length ? folders : ["Default"];
-  list.forEach(f=>{
+
+  list.forEach((f) => {
     const opt = document.createElement("option");
     opt.value = f;
     opt.textContent = f;
     folderSelect.appendChild(opt);
   });
+
   currentFolder = folderSelect.value;
   await loadPdfs();
 }
 
-async function loadPdfs(){
+async function loadPdfs() {
   pdfSelect.innerHTML = "";
   const folder = folderSelect.value;
   if (!folder) return;
+
   const { pdfs } = await api(`/api/pdfs?folder=${encodeURIComponent(folder)}`);
   const list = pdfs.length ? pdfs : ["(none)"];
-  list.forEach(p=>{
+
+  list.forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p;
     opt.textContent = p;
@@ -252,55 +255,29 @@ async function loadPdfs(){
   });
 }
 
-function clearViewer(){
+// ---- PDF.js ----
+function clearViewer() {
   pdfContainer.innerHTML = "";
 }
 
-function pageCanvasId(n){ return `canvas-page-${n}`; }
-
-async function openPdf(folder, file){
-  stopReading();
-  clearViewer();
-  setStatus("Loading PDF...");
-
-  // Configure pdf.js worker
-  pdfjsLib.GlobalWorkerOptions.workerSrc =
-    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.js";
-
-  const url = `/api/file?folder=${encodeURIComponent(folder)}&file=${encodeURIComponent(file)}`;
-  const loadingTask = pdfjsLib.getDocument({ url });
-
-  pdfDoc = await loadingTask.promise;
-  totalPages = pdfDoc.numPages;
-  pageCountEl.textContent = String(totalPages);
-  pageNumberEl.value = String(currentPage);
-
-  await renderPage(currentPage, true);
-  setStatus("Loaded.");
-  // preload next page for smoother scroll
-  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(()=>{});
-}
-
-function calcScale(viewportWidth, pageViewport){
+function calcScale(unscaledViewport) {
   if (!scaleModeFitWidth) return 1.3;
-  // Fit page to container width
-  const containerWidth = Math.max(320, viewportWidth - 28);
-  const scale = containerWidth / pageViewport.width;
+  const containerWidth = Math.max(320, pdfContainer.clientWidth - 28);
+  const scale = containerWidth / unscaledViewport.width;
   return Math.max(0.8, Math.min(2.2, scale));
 }
 
-async function renderPage(pageNum, markActive){
-  // if already rendered, just mark active and scroll
+async function renderPage(pageNum, markActive) {
+  // if already rendered
   let wrapper = document.getElementById(`wrap-page-${pageNum}`);
-  if (wrapper){
+  if (wrapper) {
     if (markActive) setActivePage(pageNum);
     return;
   }
 
   const page = await pdfDoc.getPage(pageNum);
   const unscaled = page.getViewport({ scale: 1.0 });
-
-  const scale = calcScale(pdfContainer.clientWidth, unscaled);
+  const scale = calcScale(unscaled);
   const viewport = page.getViewport({ scale });
 
   wrapper = document.createElement("div");
@@ -310,9 +287,7 @@ async function renderPage(pageNum, markActive){
     <strong>Page ${pageNum}</strong><span>${scale.toFixed(2)}x</span></div>`;
 
   const canvas = document.createElement("canvas");
-  canvas.id = pageCanvasId(pageNum);
   const ctx = canvas.getContext("2d");
-
   canvas.width = viewport.width;
   canvas.height = viewport.height;
 
@@ -324,52 +299,100 @@ async function renderPage(pageNum, markActive){
   if (markActive) setActivePage(pageNum);
 }
 
-function setActivePage(pageNum){
-  Array.from(pdfContainer.querySelectorAll(".pageCanvas")).forEach(el => el.classList.remove("active"));
+function setActivePage(pageNum) {
+  Array.from(pdfContainer.querySelectorAll(".pageCanvas")).forEach((el) =>
+    el.classList.remove("active")
+  );
   const el = document.getElementById(`wrap-page-${pageNum}`);
-  if (el){
+  if (el) {
     el.classList.add("active");
-    el.scrollIntoView({ behavior:"smooth", block:"start" });
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 }
 
-prevPageBtn.addEventListener("click", async ()=>{
+async function openPdf(folder, file) {
+  stopReading();
+  clearViewer();
+  setStatus("Loading PDF...");
+
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.js";
+
+  const url = `/api/file?folder=${encodeURIComponent(folder)}&file=${encodeURIComponent(file)}`;
+  const loadingTask = pdfjsLib.getDocument({ url });
+
+  pdfDoc = await loadingTask.promise;
+  totalPages = pdfDoc.numPages;
+
+  pageCountEl.textContent = String(totalPages);
+  currentPage = 1;
+  pageNumberEl.value = String(currentPage);
+
+  await renderPage(currentPage, true);
+  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(() => {});
+  setStatus("Loaded.");
+}
+
+prevPageBtn.addEventListener("click", async () => {
   if (!pdfDoc) return;
   currentPage = Math.max(1, currentPage - 1);
   pageNumberEl.value = String(currentPage);
   await renderPage(currentPage, true);
-  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(()=>{});
+  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(() => {});
 });
 
-nextPageBtn.addEventListener("click", async ()=>{
+nextPageBtn.addEventListener("click", async () => {
   if (!pdfDoc) return;
   currentPage = Math.min(totalPages, currentPage + 1);
   pageNumberEl.value = String(currentPage);
   await renderPage(currentPage, true);
-  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(()=>{});
+  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(() => {});
 });
 
-pageNumberEl.addEventListener("change", async ()=>{
+pageNumberEl.addEventListener("change", async () => {
   if (!pdfDoc) return;
   const n = parseInt(pageNumberEl.value || "1", 10);
   if (Number.isNaN(n)) return;
   currentPage = Math.max(1, Math.min(totalPages, n));
   pageNumberEl.value = String(currentPage);
   await renderPage(currentPage, true);
-  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(()=>{});
+  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(() => {});
 });
 
-fitWidthBtn.addEventListener("click", async ()=>{
+fitWidthBtn.addEventListener("click", async () => {
   if (!pdfDoc) return;
   scaleModeFitWidth = !scaleModeFitWidth;
   clearViewer();
-  // re-render current + next
   await renderPage(currentPage, true);
-  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(()=>{});
+  if (currentPage + 1 <= totalPages) renderPage(currentPage + 1, false).catch(() => {});
 });
 
-// -------------------- Reading (SpeechSynthesis) --------------------
-function stopReading(){
+// ---- Speech voices ----
+function populateVoices() {
+  const voices = window.speechSynthesis.getVoices() || [];
+  voiceSelect.innerHTML = "";
+  voices.forEach((v, i) => {
+    const opt = document.createElement("option");
+    opt.value = String(i);
+    opt.textContent = `${v.name} (${v.lang})`;
+    voiceSelect.appendChild(opt);
+  });
+}
+window.speechSynthesis.onvoiceschanged = populateVoices;
+populateVoices();
+
+function getSelectedVoice() {
+  const voices = window.speechSynthesis.getVoices() || [];
+  const idx = parseInt(voiceSelect.value || "0", 10);
+  return voices[idx] || null;
+}
+
+rateEl.addEventListener("input", () => (rateVal.textContent = `${rateEl.value}x`));
+pitchEl.addEventListener("input", () => (pitchVal.textContent = `${pitchEl.value}`));
+volumeEl.addEventListener("input", () => (volVal.textContent = Number(volumeEl.value).toFixed(2)));
+
+// ---- Reading ----
+function stopReading() {
   stopped = true;
   window.speechSynthesis.cancel();
   utter = null;
@@ -377,40 +400,34 @@ function stopReading(){
   curSentenceIndex = 0;
 }
 
-function buildTextForReading(){
-  // Minimal working: reads visible page number as "Page X" and then reads reading panel sentences.
-  // We need text => easiest: renderReadingPanel from the PDF file name + placeholders.
-  // Next step: we will add real text extraction with PDF.js textContent.
-  // For now we do REAL extraction below (PDF.js textContent) from current + next page.
-
-  return extractTextFromPages(currentPage, Math.min(totalPages, currentPage + 1));
-}
-
-async function extractTextFromPages(pA, pB){
+async function extractTextFromPages(pA, pB) {
   if (!pdfDoc) return "";
-  const pages = [pA, pB].filter((v,i,a)=>a.indexOf(v)===i);
+  const pages = [pA, pB].filter((v, i, a) => a.indexOf(v) === i);
+
   let combined = "";
-  for (const p of pages){
-    try{
+  for (const p of pages) {
+    try {
       const page = await pdfDoc.getPage(p);
       const content = await page.getTextContent();
-      const strings = (content.items || []).map(it => it.str).filter(Boolean);
-      const t = strings.join(" ").replace(/\s+/g," ").trim();
-      if (t) combined += ` ${t}`;
-    }catch{}
+      const strings = (content.items || []).map((it) => it.str).filter(Boolean);
+      const t = strings.join(" ").replace(/\s+/g, " ").trim();
+      if (t) combined += " " + t;
+    } catch {}
   }
   return combined.trim();
 }
 
-async function startReading(){
+async function startReading() {
   if (!pdfDoc) return alert("Open a PDF first.");
+
   stopReading();
 
-  const text = await buildTextForReading();
+  // Lazy: current + next
+  const text = await extractTextFromPages(currentPage, Math.min(totalPages, currentPage + 1));
   renderReadingPanel(text);
 
-  if (!sentences.length){
-    return alert("No selectable text found (maybe scanned PDF). Next step: I will add Gemini OCR for scanned pages.");
+  if (!sentences.length) {
+    return alert("No selectable text found. Next step: add Gemini OCR for scanned PDFs.");
   }
 
   stopped = false;
@@ -418,17 +435,15 @@ async function startReading(){
   speakSentence(curSentenceIndex);
 }
 
-function speakSentence(i){
+function speakSentence(i) {
   if (stopped) return;
-  if (i >= sentences.length){
+  if (i >= sentences.length) {
     setStatus("Done.");
     stopReading();
     return;
   }
 
   setActiveSentence(i);
-
-  // Keep page in view while reading (auto-scroll)
   setActivePage(currentPage);
 
   const s = sentences[i];
@@ -441,38 +456,30 @@ function speakSentence(i){
   const v = getSelectedVoice();
   if (v) utter.voice = v;
 
-  // Word-level highlight using boundary events (supported in Chrome/Edge; if not, sentence highlight still works)
-  utter.onboundary = (e) => {
-    if (e.name !== "word" && e.charIndex == null) return;
-    // We keep sentence highlight always. Word highlight: make sentence span "pulse" by re-adding active.
-    // This is a lightweight approach to avoid heavy DOM splits.
-    setActiveSentence(i);
-  };
+  utter.onstart = () =>
+    setStatus(`Reading page ${currentPage} (+ next) — sentence ${i + 1}/${sentences.length}`);
 
-  utter.onstart = () => setStatus(`Reading page ${currentPage} (and next) — sentence ${i+1}/${sentences.length}`);
   utter.onend = () => {
     curSentenceIndex += 1;
-    setTimeout(()=> speakSentence(curSentenceIndex), 60);
+    setTimeout(() => speakSentence(curSentenceIndex), 60);
   };
+
   utter.onerror = () => {
     curSentenceIndex += 1;
-    setTimeout(()=> speakSentence(curSentenceIndex), 60);
+    setTimeout(() => speakSentence(curSentenceIndex), 60);
   };
 
   window.speechSynthesis.speak(utter);
 }
 
 readBtn.addEventListener("click", startReading);
-
-pauseBtn.addEventListener("click", ()=>{
-  try{ window.speechSynthesis.pause(); }catch{}
+pauseBtn.addEventListener("click", () => {
+  try { window.speechSynthesis.pause(); } catch {}
 });
-
-resumeBtn.addEventListener("click", ()=>{
-  try{ window.speechSynthesis.resume(); }catch{}
+resumeBtn.addEventListener("click", () => {
+  try { window.speechSynthesis.resume(); } catch {}
 });
-
 stopBtn.addEventListener("click", stopReading);
 
 // Boot
-checkAuth().catch(()=>{});
+checkAuth().catch(() => {});
